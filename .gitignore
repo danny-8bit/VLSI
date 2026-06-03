@@ -1,0 +1,16 @@
+# 编译生成目录和临时文件
+build/
+*.o
+main
+
+# 本地缓存和 AI 工具缓存目录
+.agents/
+.claude/
+.codex/
+
+# 测试结果和打包压缩包
+results/
+*.zip
+
+# 大型 benchmark 数据集文件夹（建议不传，只传代码）
+ICCAD2021-Benchmarks/
