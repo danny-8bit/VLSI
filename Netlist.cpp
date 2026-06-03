@@ -86,6 +86,13 @@ void Netlist::load_from_file(const std::string& path, int num_topology_nodes) {
 
     std::string rest;
     std::getline(in, rest);
+    // Fixed-constraint section: one line per topology node (FPGA); line i lists
+    // the nodes fixed to FPGA i.  Read EXACTLY k = num_topology_nodes lines and
+    // ignore any trailing ones.  This is the homework's "migrating to a smaller
+    // FPGA graph" rule: case1 was generated for MFS2 (43 FPGAs) and carries 43
+    // fixed lines, so running it on MFS1 (8 FPGAs) reads only lines 0..7 and
+    // discards the trailing 35.  `fixed_by_part` is sized to k and indexed by
+    // p < k, so no trailing line can cause an out-of-range write.
     std::vector<std::vector<NodeId>> fixed_by_part(static_cast<std::size_t>(num_topology_nodes));
     for (int p = 0; p < num_topology_nodes; ++p) {
         if (!std::getline(in, rest)) {

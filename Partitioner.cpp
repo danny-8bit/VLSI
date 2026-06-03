@@ -931,11 +931,12 @@ PartitionResult Partitioner::run_single(std::uint64_t seed, double r, int max_pa
     };
     // Tunable per-run budget and phase splits (defaults baked for the 3s target).
     // Phase deadlines are cumulative fractions of the budget and must be ordered
-    // cons_pct <= mc_pct <= bf_pct <= 100.
+    // cons_pct <= mc_pct <= ils_pct <= bf_pct <= 100.
     const long long budget = env_ll("TOPO_BUDGET_MS", 3000) * 1000;
     const long long cons_pct = env_ll("TOPO_CONS_PCT", 35);  // construction deadline
-    const long long mc_pct = env_ll("TOPO_MC_PCT", 60);   // min_conflicts deadline
-    const long long bf_pct = env_ll("TOPO_BF_PCT", 80);   // balance_fill deadline
+    const long long mc_pct = env_ll("TOPO_MC_PCT", 60);   // first min_conflicts deadline
+    const long long ils_pct = env_ll("TOPO_ILS_PCT", 85);  // ILS loop deadline
+    const long long bf_pct = env_ll("TOPO_BF_PCT", 92);   // balance_fill deadline
     // Construction: how far past the floor stage-B growth fills (percent of the
     // floor->midpoint gap).  100 == grow to V/K; 0 == old stop-at-floor.
     const long long grow_target_pct = env_ll_nonneg("TOPO_GROW_TARGET_PCT", 100);
@@ -972,6 +973,53 @@ PartitionResult Partitioner::run_single(std::uint64_t seed, double r, int max_pa
         engine.set_deadline(t0 + budget * mc_pct / 100);
         engine.min_conflicts();          // relaxed balance: violations -> 0
         trace("min_conflict");
+
+        // ILS: if a residual violation plateau remains, escape it by perturbing
+        // the violating set and re-descending, always keeping the best state.
+        // The authoritative state is assign+sizes; everything else (node_bad,
+        // total_bad, active, active_pos) is rebuilt by build_conflicts(), and
+        // tabu_until is reset (it is keyed to min_conflicts' per-call step).
+        if (engine.total_bad > 0) {
+            const long long ils_deadline = t0 + budget * ils_pct / 100;
+            std::vector<PartId> best_assign = engine.assign;
+            std::vector<int> best_sizes = engine.sizes;
+            long long best_bad = engine.total_bad;
+            const int kick_base = std::max(1, static_cast<int>(engine.active.size()) / 20);
+            constexpr int kKickCap = 400;
+            int kick = kick_base;
+            int rounds = 0;
+            while (engine.total_bad > 0 && now_microseconds() < ils_deadline &&
+                   !engine.active.empty()) {
+                engine.set_deadline(ils_deadline);
+                engine.kick_perturb(kick);
+                engine.min_conflicts();
+                ++rounds;
+                if (engine.total_bad < best_bad) {
+                    best_bad = engine.total_bad;
+                    best_assign = engine.assign;
+                    best_sizes = engine.sizes;
+                    kick = kick_base;                     // progress -> reset strength
+                } else {
+                    engine.assign = best_assign;          // restore best...
+                    engine.sizes = best_sizes;
+                    engine.build_conflicts();             // ...rebuild derived state
+                    std::fill(engine.tabu_until.begin(), engine.tabu_until.end(), 0);
+                    kick = std::min(kick * 2, kKickCap);  // escalate restart strength
+                }
+            }
+            // Leave the engine on the best state found for the finishers below.
+            engine.assign = best_assign;
+            engine.sizes = best_sizes;
+            engine.build_conflicts();
+            std::fill(engine.tabu_until.begin(), engine.tabu_until.end(), 0);
+            if (debug) {
+                std::fprintf(stderr,
+                             "  [%-12s] viol=%-7lld under_floor=%-3d t=%.3fs rounds=%d\n",
+                             "ils", engine.total_bad, engine.under_floor(),
+                             static_cast<double>(now_microseconds() - t0) / 1e6, rounds);
+            }
+        }
+
         engine.set_deadline(t0 + budget * bf_pct / 100);
         engine.balance_fill();           // satisfy lower bound, no new violations
         trace("balance_fill");
